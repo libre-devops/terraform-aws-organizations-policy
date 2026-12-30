@@ -31,8 +31,8 @@ module "tags" {
 
 # An empty OU to attach the policies to, so that they apply to no account.
 module "ou" {
-  # Pinned to a commit until the first release of the module is on the Terraform Registry.
-  source = "git::https://github.com/libre-devops/terraform-aws-organizational-unit.git?ref=0245048081ad6fef56383e97c8fb5ab5b67ce2f1"
+  source  = "libre-devops/organizational-unit/aws"
+  version = "~> 6.0"
 
   parent_id = data.aws_organizations_organization.current.roots[0].id
   tags      = module.tags.tags
