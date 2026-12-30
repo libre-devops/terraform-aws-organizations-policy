@@ -2,7 +2,13 @@
 # are needed:
 #   terraform init -backend=false && terraform test
 
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+}
 
 variables {
   policies = {
@@ -110,6 +116,353 @@ run "tags_are_merged" {
   assert {
     condition     = output.tags["scp-ldo-tst-deny-leave"] == tomap({ Control = "Guardrail", Environment = "tst", Owner = "security" })
     error_message = "The tags output should hold the tags on the policy."
+  }
+}
+
+# What guardrails = {} writes, to the character.
+run "guardrails_of_a_service_control_policy" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = {}
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.contents["scp-ldo-tst-guardrails"] == "{\"Statement\":[{\"Action\":[\"organizations:LeaveOrganization\"],\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyLeavingOrganization\"},{\"Action\":[\"*\"],\"Condition\":{\"ArnLike\":{\"aws:PrincipalArn\":[\"arn:aws:iam::*:root\"]}},\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyRootUser\"},{\"Action\":[\"iam:CreateUser\",\"iam:CreateAccessKey\"],\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyIamUsersAndAccessKeys\"}],\"Version\":\"2012-10-17\"}"
+    error_message = "guardrails = {} should deny leaving the organisation, the root user, and new IAM users and access keys, and nothing else."
+  }
+}
+
+run "guardrails_of_a_resource_control_policy" {
+  command = plan
+
+  variables {
+    policies = {
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = {}
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.contents["rcp-ldo-tst-guardrails"] == "{\"Statement\":[{\"Action\":[\"s3:*\",\"sts:*\",\"kms:*\",\"sqs:*\",\"secretsmanager:*\",\"cognito-identity:*\",\"cognito-idp:*\",\"logs:*\",\"dynamodb:*\",\"ecr:*\",\"aoss:*\"],\"Condition\":{\"BoolIfExists\":{\"aws:SecureTransport\":[\"false\"]}},\"Effect\":\"Deny\",\"Principal\":\"*\",\"Resource\":[\"*\"],\"Sid\":\"DenyInsecureTransport\"}],\"Version\":\"2012-10-17\"}"
+    error_message = "guardrails = {} should deny requests without TLS to the default services, and nothing else."
+  }
+}
+
+run "root_user_guardrail_follows_the_partition" {
+  command = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-us-gov" }
+  }
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = {}
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[1].Condition.ArnLike["aws:PrincipalArn"] == ["arn:aws-us-gov:iam::*:root"]
+    error_message = "The root user ARN should be in the partition of the provider."
+  }
+}
+
+run "deny_leaving_organization_can_be_turned_off" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { deny_leaving_organization = false }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [check.guardrails_are_on]
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyRootUser", "DenyIamUsersAndAccessKeys"]
+    error_message = "deny_leaving_organization = false should leave out its own statement only."
+  }
+}
+
+run "deny_root_user_can_be_turned_off" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { deny_root_user = false }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [check.guardrails_are_on]
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyLeavingOrganization", "DenyIamUsersAndAccessKeys"]
+    error_message = "deny_root_user = false should leave out its own statement only."
+  }
+}
+
+run "deny_iam_users_and_access_keys_can_be_turned_off" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { deny_iam_users_and_access_keys = false }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [check.guardrails_are_on]
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyLeavingOrganization", "DenyRootUser"]
+    error_message = "deny_iam_users_and_access_keys = false should leave out its own statement only."
+  }
+}
+
+run "allowed_regions_denies_the_others" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { allowed_regions = ["eu-west-2", "eu-west-1"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyLeavingOrganization", "DenyRootUser", "DenyIamUsersAndAccessKeys", "DenyOtherRegions"]
+    error_message = "allowed_regions should add its statement after the baseline."
+  }
+
+  assert {
+    condition     = jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[3].Effect == "Deny" && jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[3].Resource == ["*"] && jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[3].Condition.StringNotEquals["aws:RequestedRegion"] == ["eu-west-2", "eu-west-1"]
+    error_message = "The statement should deny requests to every other Region."
+  }
+
+  assert {
+    condition = !contains(keys(jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[3]), "Action") && jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[3].NotAction == [
+      "a4b:*",
+      "acm:*",
+      "aws-marketplace-management:*",
+      "aws-marketplace:*",
+      "aws-portal:*",
+      "budgets:*",
+      "ce:*",
+      "chime:*",
+      "cloudfront:*",
+      "config:*",
+      "cur:*",
+      "directconnect:*",
+      "ec2:DescribeRegions",
+      "ec2:DescribeTransitGateways",
+      "ec2:DescribeVpnGateways",
+      "fms:*",
+      "globalaccelerator:*",
+      "health:*",
+      "iam:*",
+      "importexport:*",
+      "kms:*",
+      "mobileanalytics:*",
+      "networkmanager:*",
+      "organizations:*",
+      "pricing:*",
+      "route53:*",
+      "route53domains:*",
+      "route53-recovery-cluster:*",
+      "route53-recovery-control-config:*",
+      "route53-recovery-readiness:*",
+      "s3:GetAccountPublic*",
+      "s3:ListAllMyBuckets",
+      "s3:ListMultiRegionAccessPoints",
+      "s3:PutAccountPublic*",
+      "shield:*",
+      "sts:*",
+      "support:*",
+      "trustedadvisor:*",
+      "waf-regional:*",
+      "waf:*",
+      "wafv2:*",
+      "wellarchitected:*",
+    ]
+    error_message = "The default exempt actions should be the whole list in the README, in NotAction."
+  }
+}
+
+run "region_exempt_actions_replaces_the_list" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { allowed_regions = ["eu-west-2", "eu-west-1"], region_exempt_actions = ["iam:*", "sts:*"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement[3].NotAction == ["iam:*", "sts:*"]
+    error_message = "region_exempt_actions should replace the default list, not add to it."
+  }
+}
+
+run "region_guardrail_on_its_own" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = {
+          deny_leaving_organization      = false
+          deny_root_user                 = false
+          deny_iam_users_and_access_keys = false
+          allowed_regions                = ["eu-west-2", "eu-west-1"]
+        }
+        targets = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [check.guardrails_are_on]
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyOtherRegions"]
+    error_message = "allowed_regions should work with the baseline turned off."
+  }
+}
+
+run "require_tls_services_replaces_the_list" {
+  command = plan
+
+  variables {
+    policies = {
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = { require_tls_services = ["s3", "sqs"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.contents["rcp-ldo-tst-guardrails"]).Statement[0].Action == ["s3:*", "sqs:*"]
+    error_message = "require_tls_services should replace the default list, not add to it."
+  }
+}
+
+run "guardrails_come_before_statements" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = {}
+        statements = [{ sid = "ProtectTrails", actions = ["cloudtrail:StopLogging", "cloudtrail:DeleteTrail"] }]
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = {}
+        statements = [{ sid = "ProtectSecrets", actions = ["secretsmanager:DeleteSecret"] }]
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyLeavingOrganization", "DenyRootUser", "DenyIamUsersAndAccessKeys", "ProtectTrails"]
+    error_message = "The guardrails should come first, then the policy's own statements."
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["rcp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyInsecureTransport", "ProtectSecrets"] && alltrue([for s in jsondecode(output.contents["rcp-ldo-tst-guardrails"]).Statement : s.Principal == "*"])
+    error_message = "A resource control policy should take both too, each with its Principal."
+  }
+}
+
+run "no_guardrails_unless_asked_for" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-plain" = {
+        statements = [{ sid = "ProtectTrails", actions = ["cloudtrail:StopLogging"] }]
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["scp-ldo-tst-plain"]).Statement : s.Sid] == ["ProtectTrails"]
+    error_message = "A policy with no guardrails should hold its own statements only."
+  }
+}
+
+run "ignores_the_guardrails_of_the_other_type" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { require_tls = false, require_tls_services = ["s3"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = { deny_root_user = false, allowed_regions = ["eu-west-2", "eu-west-1"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(jsondecode(output.contents["scp-ldo-tst-guardrails"]).Statement) == 3 && [for s in jsondecode(output.contents["rcp-ldo-tst-guardrails"]).Statement : s.Sid] == ["DenyInsecureTransport"]
+    error_message = "A policy should use the guardrails of its own type only, and the check should not warn about the others."
+  }
+}
+
+run "require_tls_can_be_turned_off_with_statements" {
+  command = plan
+
+  variables {
+    policies = {
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = { require_tls = false }
+        statements = [{ sid = "ProtectSecrets", actions = ["secretsmanager:DeleteSecret"] }]
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [check.guardrails_are_on]
+
+  assert {
+    condition     = [for s in jsondecode(output.contents["rcp-ldo-tst-guardrails"]).Statement : s.Sid] == ["ProtectSecrets"]
+    error_message = "require_tls = false should leave the policy's own statements."
   }
 }
 
@@ -394,6 +747,165 @@ run "refuses_a_policy_with_nothing_in_it" {
   variables {
     policies = {
       "scp-ldo-tst-deny-leave" = { targets = { workloads = "ou-ab12-cdef3456" } }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_content_and_guardrails_together" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        content    = "{}"
+        guardrails = {}
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_a_resource_control_policy_with_tls_off_and_nothing_else" {
+  command = plan
+
+  variables {
+    policies = {
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = { require_tls = false }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_a_service_control_policy_with_every_guardrail_off" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = {
+          deny_leaving_organization      = false
+          deny_root_user                 = false
+          deny_iam_users_and_access_keys = false
+        }
+        targets = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_guardrails_on_another_type" {
+  command = plan
+
+  variables {
+    policies = {
+      "tag-ldo-tst-cost" = {
+        type       = "TAG_POLICY"
+        guardrails = {}
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_a_region_that_is_a_city" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { allowed_regions = ["London"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_an_availability_zone" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { allowed_regions = ["eu-west-2a"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_no_exempt_actions" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { allowed_regions = ["eu-west-2", "eu-west-1"], region_exempt_actions = [] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_an_exempt_action_without_a_service" {
+  command = plan
+
+  variables {
+    policies = {
+      "scp-ldo-tst-guardrails" = {
+        guardrails = { allowed_regions = ["eu-west-2", "eu-west-1"], region_exempt_actions = ["*"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_no_tls_services" {
+  command = plan
+
+  variables {
+    policies = {
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = { require_tls_services = [] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
+    }
+  }
+
+  expect_failures = [var.policies]
+}
+
+run "refuses_a_tls_service_written_as_an_action" {
+  command = plan
+
+  variables {
+    policies = {
+      "rcp-ldo-tst-guardrails" = {
+        type       = "RESOURCE_CONTROL_POLICY"
+        guardrails = { require_tls_services = ["s3:*"] }
+        targets    = { workloads = "ou-ab12-cdef3456" }
+      }
     }
   }
 

@@ -14,10 +14,11 @@
 
 # Complete example
 
-Three policies attached to an OU made for them: a service control policy built from statements, a
-service control policy given as a whole JSON document, and a resource control policy. The
-environment comes from the Terraform workspace (`terraform.workspace`), not a variable. Run it with
-`just e2e complete`, which applies the stack then always destroys it.
+Four policies attached to an OU made for them: the guardrails of a service control policy with the
+Region rule on, a service control policy from statements, one given as a whole JSON document, and
+the guardrails of a resource control policy. The environment comes from the Terraform workspace
+(`terraform.workspace`), not a variable. Run it with `just e2e complete`, which applies the stack
+then always destroys it.
 
 It needs the management account of an organisation with service control policies and resource
 control policies enabled.

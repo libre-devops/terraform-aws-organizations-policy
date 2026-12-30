@@ -14,10 +14,9 @@
 
 # Minimal example
 
-The smallest valid call to this module: one service control policy that stops an account from
-leaving the organisation. The environment comes from the Terraform workspace
-(`terraform.workspace`), not a variable. Run it with `just e2e minimal`, which applies the stack
-then always destroys it.
+The smallest valid call to this module: one service control policy with the baseline guardrails.
+The environment comes from the Terraform workspace (`terraform.workspace`), not a variable. Run it
+with `just e2e minimal`, which applies the stack then always destroys it.
 
 It needs the management account of an organisation with service control policies and resource
 control policies enabled.
@@ -37,9 +36,10 @@ locals {
   region = lookup(var.regions, var.loc, "eu-west-2")
 }
 
-# Minimal call: one service control policy, required inputs only. It stops an account from leaving
-# the organisation. The environment comes from the Terraform workspace (terraform.workspace), not a
-# variable.
+# Minimal call: one service control policy with the baseline guardrails, required inputs only. No
+# account leaves the organisation, no root user of a member account does anything, and no IAM users
+# or access keys are made. The environment comes from the Terraform workspace
+# (terraform.workspace), not a variable.
 #
 # It has no targets, so it changes nothing and the policies_have_a_target check warns: that is
 # expected here. To put it in force on every member account, set
@@ -48,8 +48,8 @@ module "policy" {
   source = "../../"
 
   policies = {
-    "scp-${var.short}-${terraform.workspace}-deny-leave" = {
-      statements = [{ actions = ["organizations:LeaveOrganization"] }]
+    "scp-${var.short}-${terraform.workspace}-guardrails" = {
+      guardrails = {}
     }
   }
 }

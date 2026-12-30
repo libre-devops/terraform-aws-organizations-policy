@@ -5,10 +5,11 @@ data "aws_partition" "current" {}
 locals {
   region = lookup(var.regions, var.loc, "eu-west-2")
 
-  ou_name         = "ou-${var.short}-${terraform.workspace}-policy-001"
-  guardrails_name = "scp-${var.short}-${terraform.workspace}-guardrails"
-  regions_name    = "scp-${var.short}-${terraform.workspace}-regions"
-  tls_name        = "rcp-${var.short}-${terraform.workspace}-tls"
+  ou_name                  = "ou-${var.short}-${terraform.workspace}-policy-001"
+  guardrails_name          = "scp-${var.short}-${terraform.workspace}-guardrails"
+  trails_name              = "scp-${var.short}-${terraform.workspace}-trails"
+  buckets_name             = "scp-${var.short}-${terraform.workspace}-buckets"
+  resource_guardrails_name = "rcp-${var.short}-${terraform.workspace}-guardrails"
 }
 
 module "tags" {
@@ -41,87 +42,63 @@ module "ou" {
   }
 }
 
-# Complete call: a service control policy from statements, one from a whole policy, and a resource
-# control policy, all attached to the OU above.
+# Complete call: the guardrails of both types, a service control policy from statements and one from
+# a whole policy, all attached to the OU above.
 module "policy" {
   source = "../../"
 
   tags = module.tags.tags
 
   policies = {
-    # Built from statements. Each one denies, on every resource, unless it says otherwise.
+    # The baseline guardrails, and requests to two Regions only. The module exempts the global
+    # services from the Region rule.
     (local.guardrails_name) = {
-      description = "Keeps accounts in the organisation and their root users unused."
+      description = "Baseline guardrails, in two Regions."
 
-      statements = [
-        {
-          sid     = "DenyLeaveOrganization"
-          actions = ["organizations:LeaveOrganization"]
-        },
-        {
-          sid     = "DenyRootUser"
-          actions = ["*"]
-
-          conditions = [{
-            test     = "ArnLike"
-            variable = "aws:PrincipalArn"
-            values   = ["arn:${data.aws_partition.current.partition}:iam::*:root"]
-          }]
-        },
-      ]
+      guardrails = {
+        allowed_regions = [var.regions["euw2"], var.regions["euw1"]]
+      }
 
       targets = { workloads = module.ou.ids[local.ou_name] }
       tags    = { Control = "Guardrails" }
     }
 
-    # A whole policy as JSON. NotAction leaves a few global services alone. A real policy needs
-    # every global service its accounts use.
-    (local.regions_name) = {
-      description = "Denies requests to every Region but two."
+    # Statements of your own. Each one denies, on every resource, unless it says otherwise.
+    (local.trails_name) = {
+      description = "Keeps the CloudTrail trails of the accounts running."
+
+      statements = [{
+        sid     = "DenyStoppingTrails"
+        actions = ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"]
+      }]
+
+      targets = { workloads = module.ou.ids[local.ou_name] }
+      tags    = { Control = "Audit" }
+    }
+
+    # A whole policy as JSON, for what statements does not write: here, NotResource.
+    (local.buckets_name) = {
+      description = "Denies deleting any bucket but the temporary ones."
 
       content = jsonencode({
         Version = "2012-10-17"
         Statement = [{
-          Sid    = "DenyOtherRegions"
-          Effect = "Deny"
-          NotAction = [
-            "budgets:*",
-            "cloudfront:*",
-            "iam:*",
-            "organizations:*",
-            "route53:*",
-            "sts:*",
-            "support:*",
-          ]
-          Resource = "*"
-          Condition = {
-            StringNotEquals = {
-              "aws:RequestedRegion" = [var.regions["euw2"], var.regions["euw1"]]
-            }
-          }
+          Sid         = "DenyDeletingBuckets"
+          Effect      = "Deny"
+          Action      = "s3:DeleteBucket"
+          NotResource = "arn:${data.aws_partition.current.partition}:s3:::tmp-*"
         }]
       })
 
       targets = { workloads = module.ou.ids[local.ou_name] }
-      tags    = { Control = "Regions" }
+      tags    = { Control = "Data" }
     }
 
-    # A resource control policy limits the buckets in the accounts, whoever sends the request. The
-    # module adds the Principal that AWS asks for.
-    (local.tls_name) = {
+    # The guardrails of a resource control policy: TLS only, whoever sends the request.
+    (local.resource_guardrails_name) = {
       type        = "RESOURCE_CONTROL_POLICY"
-      description = "Denies requests to Amazon S3 sent without TLS."
-
-      statements = [{
-        sid     = "DenyInsecureTransport"
-        actions = ["s3:*"]
-
-        conditions = [{
-          test     = "BoolIfExists"
-          variable = "aws:SecureTransport"
-          values   = ["false"]
-        }]
-      }]
+      description = "Baseline guardrails for resources."
+      guardrails  = {}
 
       targets = { workloads = module.ou.ids[local.ou_name] }
       tags    = { Control = "Encryption in transit" }

@@ -31,10 +31,66 @@ limits what the users and roles in the accounts may do. A resource control polic
 may do to the resources in them. Neither grants anything: access still comes from IAM. The other
 types, such as tag policies and backup policies, each have a language of their own.
 
+### Guardrails
+
+`guardrails = {}` writes the well-known rules for you. A policy uses the guardrails of its own type
+and ignores the others. Each one can be turned off, and the module warns at plan when one that is on
+by default is off.
+
+| Guardrail | Type | Default | What it writes |
+|-----------|------|---------|----------------|
+| `deny_leaving_organization` | Service control policy | `true` | `Deny` on `organizations:LeaveOrganization`. |
+| `deny_root_user` | Service control policy | `true` | `Deny` on every action by the root user of a member account. |
+| `deny_iam_users_and_access_keys` | Service control policy | `true` | `Deny` on `iam:CreateUser` and `iam:CreateAccessKey`. |
+| `allowed_regions` | Service control policy | `[]`, which is off | `Deny` on requests to any other Region, except for `region_exempt_actions`. |
+| `require_tls` | Resource control policy | `true` | `Deny` on requests sent without TLS, for `require_tls_services`. |
+
+**Try a policy on an OU with one or two accounts in it before you attach it to the root.** A wrong
+`Deny` at the root locks every member account out of what it names. In practice:
+
+- **Root user**: the
+  [tasks that only the root user can do](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html#root-user-tasks)
+  stop too, such as turning on MFA delete for an S3 bucket. So do the privileged sessions of
+  [central root access](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user-privileged-task.html).
+  To keep those sessions, set `deny_root_user = false` and write the statement yourself, with
+  [`aws:AssumedRoot`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-assumedroot)
+  as a second condition: `{ test = "Null", variable = "aws:AssumedRoot", values = ["true"] }`.
+- **IAM users**: the users and keys that exist keep working, but
+  [replacing an access key](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html)
+  makes a new one, so that stops. People and workloads use
+  [roles and temporary credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html)
+  instead.
+- **Regions**: a global service answers from one Region, so it needs an exemption. Check the list
+  below for the global services you use: a newer one may not be in it.
+
+`region_exempt_actions` replaces this list, which is the one in the
+[AWS Region example](https://github.com/aws-samples/service-control-policy-examples/blob/main/Region-controls/Deny-access-to-AWS-based-on-the-requested-AWS-region.json):
+
+```text
+a4b:*, acm:*, aws-marketplace-management:*, aws-marketplace:*, aws-portal:*, budgets:*, ce:*,
+chime:*, cloudfront:*, config:*, cur:*, directconnect:*, ec2:DescribeRegions,
+ec2:DescribeTransitGateways, ec2:DescribeVpnGateways, fms:*, globalaccelerator:*, health:*, iam:*,
+importexport:*, kms:*, mobileanalytics:*, networkmanager:*, organizations:*, pricing:*, route53:*,
+route53domains:*, route53-recovery-cluster:*, route53-recovery-control-config:*,
+route53-recovery-readiness:*, s3:GetAccountPublic*, s3:ListAllMyBuckets,
+s3:ListMultiRegionAccessPoints, s3:PutAccountPublic*, shield:*, sts:*, support:*,
+trustedadvisor:*, waf-regional:*, waf:*, wafv2:*, wellarchitected:*
+```
+
+`require_tls_services` replaces this list, which is the one in the
+[AWS HTTPS example](https://github.com/aws-samples/resource-control-policy-examples/blob/main/Restrict-resource-access-patterns/Restrict-access-to-only-HTTPS-connections-to-your-resources.json):
+
+```text
+s3, sts, kms, sqs, secretsmanager, cognito-identity, cognito-idp, logs, dynamodb, ecr, aoss
+```
+
+### Defaults and outputs
+
 The key of the `policies` map is the policy's name, and each policy is built with these defaults:
 
 | Setting | Default | Why |
 |---------|---------|-----|
+| `guardrails` | unset | The module writes only the rules you ask for. |
 | `type` | `SERVICE_CONTROL_POLICY` | The provider's default too. |
 | `effect` of a statement | `Deny` | A guardrail refuses. `Allow` grants nothing in a service control policy, and AWS does not take it in a resource control policy. |
 | `resources` of a statement | `["*"]` | The rule holds for every resource. |
@@ -56,9 +112,10 @@ global service, so the module has no `region` input.
 
 ### Writing a policy
 
-`statements` builds a service control policy or a resource control policy. Each statement takes
-`actions` or `not_actions`, `resources` and `conditions`. `content` takes a whole policy as a JSON
-string, for any type and for what `statements` does not write, such as `NotResource`.
+`statements` adds rules of your own to a service control policy or a resource control policy, after
+the guardrails if it has any. Each statement takes `actions` or `not_actions`, `resources` and
+`conditions`. `content` takes a whole policy as a JSON string, for any type and for what
+`statements` does not write, such as `NotResource`. It is used on its own.
 
 The two types take different statements, and the module checks this at plan:
 
@@ -86,9 +143,6 @@ made in the same apply.
 Service control policies never restrict the management account, and resource control policies do not
 cover its resources; the other types do reach it. Service-linked roles are outside both. The root
 user of a member account is not: a service control policy restricts it like any other user.
-
-Try a policy on an OU with one or two accounts in it before you attach it to the root: a wrong
-`Deny` at the root locks every member account out of what it names.
 
 ### Limits
 
@@ -141,27 +195,28 @@ module "policy" {
 
   policies = {
     "scp-ldo-prd-guardrails" = {
-      description = "Keeps accounts in the organisation."
-      statements  = [{ actions = ["organizations:LeaveOrganization"] }]
-      targets     = { workloads = module.ou.ids["workloads"] }
+      guardrails = {}
+      targets    = { workloads = module.ou.ids["workloads"] }
     }
   }
 }
 ```
 
-A resource control policy, and a tag policy from a file:
+Two Regions only with a statement of your own, the guardrails of a resource control policy, and a
+tag policy from a file:
 
 ```hcl
   policies = {
-    "rcp-ldo-prd-tls" = {
-      type = "RESOURCE_CONTROL_POLICY"
+    "scp-ldo-prd-guardrails" = {
+      guardrails = { allowed_regions = ["eu-west-2", "eu-west-1"] }
+      statements = [{ actions = ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"] }]
+      targets    = { workloads = module.ou.ids["workloads"] }
+    }
 
-      statements = [{
-        actions    = ["s3:*"]
-        conditions = [{ test = "BoolIfExists", variable = "aws:SecureTransport", values = ["false"] }]
-      }]
-
-      targets = { workloads = module.ou.ids["workloads"] }
+    "rcp-ldo-prd-guardrails" = {
+      type       = "RESOURCE_CONTROL_POLICY"
+      guardrails = {}
+      targets    = { workloads = module.ou.ids["workloads"] }
     }
 
     "tag-ldo-prd-cost-centre" = {
@@ -174,9 +229,11 @@ A resource control policy, and a tag policy from a file:
 
 ## Examples
 
-- [`examples/minimal`](./examples/minimal) - one service control policy, required inputs only.
-- [`examples/complete`](./examples/complete) - a service control policy from statements, one from a
-  whole policy, and a resource control policy, attached to an empty OU.
+- [`examples/minimal`](./examples/minimal) - one service control policy with the baseline
+  guardrails, required inputs only.
+- [`examples/complete`](./examples/complete) - the guardrails of both types with two Regions
+  allowed, a service control policy from statements and one from a whole policy, attached to an
+  empty OU.
 
 ## Developing
 
@@ -238,12 +295,13 @@ No modules.
 | ---- | ---- |
 | [aws_organizations_policy.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/organizations_policy) | resource |
 | [aws_organizations_policy_attachment.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/organizations_policy_attachment) | resource |
+| [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| <a name="input_policies"></a> [policies](#input\_policies) | AWS Organizations policies to create, keyed by policy name (1 to 128 characters), each with the<br/>roots, OUs and accounts it is attached to.<br/><br/>type is SERVICE\_CONTROL\_POLICY when unset. It also takes RESOURCE\_CONTROL\_POLICY, TAG\_POLICY,<br/>BACKUP\_POLICY and the other types the provider knows. The type must be enabled on the<br/>organisation first. Changing it replaces the policy.<br/><br/>Give the policy itself in one of two ways:<br/>- statements: for a service control policy or a resource control policy. Each statement takes<br/>  actions or not\_actions, with optional sid, effect (Deny), resources (["*"], which is<br/>  everything) and conditions. Conditions with the same test and variable are joined. The module<br/>  adds the Principal that a resource control policy must have.<br/>- content: the whole policy as a JSON string, for any type. It is written as given, white space<br/>  included, which counts against the size limit: use jsonencode.<br/><br/>Allow in a service control policy grants nothing. It says what the accounts below may be allowed<br/>to do, and takes resources = ["*"] only. A resource control policy statement always denies, and<br/>names a service in each action (s3:*): it takes neither not\_actions nor the action * on its own.<br/><br/>A service control policy is at most 10,240 characters and a resource control policy 5,120.<br/><br/>targets says what the policy is attached to, as a map of label to id: a root (r-...), an OU<br/>(ou-...) or a 12 digit account id. The label is yours to choose. It names the attachment in the<br/>state and in the attachments output, so changing it attaches the policy again. A policy with no<br/>targets changes nothing.<br/><br/>skip\_destroy leaves the policy in AWS when Terraform destroys it, and attachment\_skip\_destroy<br/>leaves it attached. Set both to keep a policy in force: AWS does not delete a policy that is<br/>attached.<br/><br/>tags are added to the module's tags. description takes up to 512 characters. | <pre>map(object({<br/>    type        = optional(string, "SERVICE_CONTROL_POLICY")<br/>    description = optional(string)<br/>    content     = optional(string)<br/><br/>    statements = optional(list(object({<br/>      sid         = optional(string)<br/>      effect      = optional(string, "Deny")<br/>      actions     = optional(list(string))<br/>      not_actions = optional(list(string))<br/>      resources   = optional(list(string), ["*"])<br/>      conditions = optional(list(object({<br/>        test     = string<br/>        variable = string<br/>        values   = list(string)<br/>      })), [])<br/>    })), [])<br/><br/>    targets = optional(map(string), {})<br/><br/>    skip_destroy            = optional(bool)<br/>    attachment_skip_destroy = optional(bool)<br/><br/>    tags = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_policies"></a> [policies](#input\_policies) | AWS Organizations policies to create, keyed by policy name (1 to 128 characters), each with the<br/>roots, OUs and accounts it is attached to.<br/><br/>type is SERVICE\_CONTROL\_POLICY when unset. It also takes RESOURCE\_CONTROL\_POLICY, TAG\_POLICY,<br/>BACKUP\_POLICY and the other types the provider knows. The type must be enabled on the<br/>organisation first. Changing it replaces the policy.<br/><br/>Give the policy itself with guardrails, statements or both, or with content on its own:<br/>- guardrails: statements the module writes, for a service control policy or a resource control<br/>  policy. guardrails = {} turns on the baseline of the policy's type, and each one can be set to<br/>  false. The fields of the other type are ignored.<br/>- statements: your own, for the same two types, written after the guardrails. Each statement<br/>  takes actions or not\_actions, with optional sid, effect (Deny), resources (["*"], which is<br/>  everything) and conditions. Conditions with the same test and variable are joined. The module<br/>  adds the Principal that a resource control policy must have.<br/>- content: the whole policy as a JSON string, for any type. It is written as given, white space<br/>  included, which counts against the size limit: use jsonencode.<br/><br/>The guardrails of a service control policy:<br/>- deny\_leaving\_organization (true): no account leaves the organisation.<br/>- deny\_root\_user (true): the root user of a member account can do nothing.<br/>- deny\_iam\_users\_and\_access\_keys (true): no new IAM users and no new access keys.<br/>- allowed\_regions ([], which is off): requests to any other Region are denied, except for<br/>  region\_exempt\_actions. Unset, those are the global services in the README; a value replaces<br/>  that list.<br/><br/>The guardrails of a resource control policy:<br/>- require\_tls (true): requests sent without TLS are denied, for require\_tls\_services. Unset,<br/>  those are the services in the README; a value replaces that list. Give service prefixes, such<br/>  as s3.<br/><br/>Allow in a service control policy grants nothing. It says what the accounts below may be allowed<br/>to do, and takes resources = ["*"] only. A resource control policy statement always denies, and<br/>names a service in each action (s3:*): it takes neither not\_actions nor the action * on its own.<br/><br/>A service control policy is at most 10,240 characters and a resource control policy 5,120.<br/><br/>targets says what the policy is attached to, as a map of label to id: a root (r-...), an OU<br/>(ou-...) or a 12 digit account id. The label is yours to choose. It names the attachment in the<br/>state and in the attachments output, so changing it attaches the policy again. A policy with no<br/>targets changes nothing.<br/><br/>skip\_destroy leaves the policy in AWS when Terraform destroys it, and attachment\_skip\_destroy<br/>leaves it attached. Set both to keep a policy in force: AWS does not delete a policy that is<br/>attached.<br/><br/>tags are added to the module's tags. description takes up to 512 characters. | <pre>map(object({<br/>    type        = optional(string, "SERVICE_CONTROL_POLICY")<br/>    description = optional(string)<br/>    content     = optional(string)<br/><br/>    guardrails = optional(object({<br/>      deny_leaving_organization      = optional(bool, true)<br/>      deny_root_user                 = optional(bool, true)<br/>      deny_iam_users_and_access_keys = optional(bool, true)<br/>      allowed_regions                = optional(list(string), [])<br/>      region_exempt_actions          = optional(list(string))<br/><br/>      require_tls          = optional(bool, true)<br/>      require_tls_services = optional(list(string))<br/>    }))<br/><br/>    statements = optional(list(object({<br/>      sid         = optional(string)<br/>      effect      = optional(string, "Deny")<br/>      actions     = optional(list(string))<br/>      not_actions = optional(list(string))<br/>      resources   = optional(list(string), ["*"])<br/>      conditions = optional(list(object({<br/>        test     = string<br/>        variable = string<br/>        values   = list(string)<br/>      })), [])<br/>    })), [])<br/><br/>    targets = optional(map(string), {})<br/><br/>    skip_destroy            = optional(bool)<br/>    attachment_skip_destroy = optional(bool)<br/><br/>    tags = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags to apply to the policies. | `map(string)` | `{}` | no |
 
 ## Outputs

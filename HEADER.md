@@ -31,10 +31,66 @@ limits what the users and roles in the accounts may do. A resource control polic
 may do to the resources in them. Neither grants anything: access still comes from IAM. The other
 types, such as tag policies and backup policies, each have a language of their own.
 
+### Guardrails
+
+`guardrails = {}` writes the well-known rules for you. A policy uses the guardrails of its own type
+and ignores the others. Each one can be turned off, and the module warns at plan when one that is on
+by default is off.
+
+| Guardrail | Type | Default | What it writes |
+|-----------|------|---------|----------------|
+| `deny_leaving_organization` | Service control policy | `true` | `Deny` on `organizations:LeaveOrganization`. |
+| `deny_root_user` | Service control policy | `true` | `Deny` on every action by the root user of a member account. |
+| `deny_iam_users_and_access_keys` | Service control policy | `true` | `Deny` on `iam:CreateUser` and `iam:CreateAccessKey`. |
+| `allowed_regions` | Service control policy | `[]`, which is off | `Deny` on requests to any other Region, except for `region_exempt_actions`. |
+| `require_tls` | Resource control policy | `true` | `Deny` on requests sent without TLS, for `require_tls_services`. |
+
+**Try a policy on an OU with one or two accounts in it before you attach it to the root.** A wrong
+`Deny` at the root locks every member account out of what it names. In practice:
+
+- **Root user**: the
+  [tasks that only the root user can do](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html#root-user-tasks)
+  stop too, such as turning on MFA delete for an S3 bucket. So do the privileged sessions of
+  [central root access](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user-privileged-task.html).
+  To keep those sessions, set `deny_root_user = false` and write the statement yourself, with
+  [`aws:AssumedRoot`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-assumedroot)
+  as a second condition: `{ test = "Null", variable = "aws:AssumedRoot", values = ["true"] }`.
+- **IAM users**: the users and keys that exist keep working, but
+  [replacing an access key](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html)
+  makes a new one, so that stops. People and workloads use
+  [roles and temporary credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html)
+  instead.
+- **Regions**: a global service answers from one Region, so it needs an exemption. Check the list
+  below for the global services you use: a newer one may not be in it.
+
+`region_exempt_actions` replaces this list, which is the one in the
+[AWS Region example](https://github.com/aws-samples/service-control-policy-examples/blob/main/Region-controls/Deny-access-to-AWS-based-on-the-requested-AWS-region.json):
+
+```text
+a4b:*, acm:*, aws-marketplace-management:*, aws-marketplace:*, aws-portal:*, budgets:*, ce:*,
+chime:*, cloudfront:*, config:*, cur:*, directconnect:*, ec2:DescribeRegions,
+ec2:DescribeTransitGateways, ec2:DescribeVpnGateways, fms:*, globalaccelerator:*, health:*, iam:*,
+importexport:*, kms:*, mobileanalytics:*, networkmanager:*, organizations:*, pricing:*, route53:*,
+route53domains:*, route53-recovery-cluster:*, route53-recovery-control-config:*,
+route53-recovery-readiness:*, s3:GetAccountPublic*, s3:ListAllMyBuckets,
+s3:ListMultiRegionAccessPoints, s3:PutAccountPublic*, shield:*, sts:*, support:*,
+trustedadvisor:*, waf-regional:*, waf:*, wafv2:*, wellarchitected:*
+```
+
+`require_tls_services` replaces this list, which is the one in the
+[AWS HTTPS example](https://github.com/aws-samples/resource-control-policy-examples/blob/main/Restrict-resource-access-patterns/Restrict-access-to-only-HTTPS-connections-to-your-resources.json):
+
+```text
+s3, sts, kms, sqs, secretsmanager, cognito-identity, cognito-idp, logs, dynamodb, ecr, aoss
+```
+
+### Defaults and outputs
+
 The key of the `policies` map is the policy's name, and each policy is built with these defaults:
 
 | Setting | Default | Why |
 |---------|---------|-----|
+| `guardrails` | unset | The module writes only the rules you ask for. |
 | `type` | `SERVICE_CONTROL_POLICY` | The provider's default too. |
 | `effect` of a statement | `Deny` | A guardrail refuses. `Allow` grants nothing in a service control policy, and AWS does not take it in a resource control policy. |
 | `resources` of a statement | `["*"]` | The rule holds for every resource. |
@@ -56,9 +112,10 @@ global service, so the module has no `region` input.
 
 ### Writing a policy
 
-`statements` builds a service control policy or a resource control policy. Each statement takes
-`actions` or `not_actions`, `resources` and `conditions`. `content` takes a whole policy as a JSON
-string, for any type and for what `statements` does not write, such as `NotResource`.
+`statements` adds rules of your own to a service control policy or a resource control policy, after
+the guardrails if it has any. Each statement takes `actions` or `not_actions`, `resources` and
+`conditions`. `content` takes a whole policy as a JSON string, for any type and for what
+`statements` does not write, such as `NotResource`. It is used on its own.
 
 The two types take different statements, and the module checks this at plan:
 
@@ -86,9 +143,6 @@ made in the same apply.
 Service control policies never restrict the management account, and resource control policies do not
 cover its resources; the other types do reach it. Service-linked roles are outside both. The root
 user of a member account is not: a service control policy restricts it like any other user.
-
-Try a policy on an OU with one or two accounts in it before you attach it to the root: a wrong
-`Deny` at the root locks every member account out of what it names.
 
 ### Limits
 
@@ -141,27 +195,28 @@ module "policy" {
 
   policies = {
     "scp-ldo-prd-guardrails" = {
-      description = "Keeps accounts in the organisation."
-      statements  = [{ actions = ["organizations:LeaveOrganization"] }]
-      targets     = { workloads = module.ou.ids["workloads"] }
+      guardrails = {}
+      targets    = { workloads = module.ou.ids["workloads"] }
     }
   }
 }
 ```
 
-A resource control policy, and a tag policy from a file:
+Two Regions only with a statement of your own, the guardrails of a resource control policy, and a
+tag policy from a file:
 
 ```hcl
   policies = {
-    "rcp-ldo-prd-tls" = {
-      type = "RESOURCE_CONTROL_POLICY"
+    "scp-ldo-prd-guardrails" = {
+      guardrails = { allowed_regions = ["eu-west-2", "eu-west-1"] }
+      statements = [{ actions = ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"] }]
+      targets    = { workloads = module.ou.ids["workloads"] }
+    }
 
-      statements = [{
-        actions    = ["s3:*"]
-        conditions = [{ test = "BoolIfExists", variable = "aws:SecureTransport", values = ["false"] }]
-      }]
-
-      targets = { workloads = module.ou.ids["workloads"] }
+    "rcp-ldo-prd-guardrails" = {
+      type       = "RESOURCE_CONTROL_POLICY"
+      guardrails = {}
+      targets    = { workloads = module.ou.ids["workloads"] }
     }
 
     "tag-ldo-prd-cost-centre" = {
@@ -174,9 +229,11 @@ A resource control policy, and a tag policy from a file:
 
 ## Examples
 
-- [`examples/minimal`](./examples/minimal) - one service control policy, required inputs only.
-- [`examples/complete`](./examples/complete) - a service control policy from statements, one from a
-  whole policy, and a resource control policy, attached to an empty OU.
+- [`examples/minimal`](./examples/minimal) - one service control policy with the baseline
+  guardrails, required inputs only.
+- [`examples/complete`](./examples/complete) - the guardrails of both types with two Regions
+  allowed, a service control policy from statements and one from a whole policy, attached to an
+  empty OU.
 
 ## Developing
 
