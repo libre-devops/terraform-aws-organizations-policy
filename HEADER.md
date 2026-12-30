@@ -40,7 +40,7 @@ by default is off.
 | Guardrail | Type | Default | What it writes |
 |-----------|------|---------|----------------|
 | `deny_leaving_organization` | Service control policy | `true` | `Deny` on `organizations:LeaveOrganization`. |
-| `deny_root_user` | Service control policy | `true` | `Deny` on every action by the root user of a member account. |
+| `deny_root_user` | Service control policy | `true` | `Deny` on every action by the root user of a member account, signed in with its own credentials. |
 | `deny_iam_users_and_access_keys` | Service control policy | `true` | `Deny` on `iam:CreateUser` and `iam:CreateAccessKey`. |
 | `allowed_regions` | Service control policy | `[]`, which is off | `Deny` on requests to any other Region, except for `region_exempt_actions`. |
 | `require_tls` | Resource control policy | `true` | `Deny` on requests sent without TLS, for `require_tls_services`. |
@@ -50,11 +50,12 @@ by default is off.
 
 - **Root user**: the
   [tasks that only the root user can do](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html#root-user-tasks)
-  stop too, such as turning on MFA delete for an S3 bucket. So do the privileged sessions of
-  [central root access](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user-privileged-task.html).
-  To keep those sessions, set `deny_root_user = false` and write the statement yourself, with
+  stop for anyone who signs in as root, such as turning on MFA delete for an S3 bucket. The
+  privileged sessions of
+  [central root access](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user-privileged-task.html)
+  keep working: the statement leaves a request with
   [`aws:AssumedRoot`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-assumedroot)
-  as a second condition: `{ test = "Null", variable = "aws:AssumedRoot", values = ["true"] }`.
+  alone, so the management account can still do those tasks.
 - **IAM users**: the users and keys that exist keep working, but
   [replacing an access key](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html)
   makes a new one, so that stops. People and workloads use

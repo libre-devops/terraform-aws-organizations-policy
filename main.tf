@@ -86,11 +86,20 @@ locals {
             sid         = "DenyRootUser"
             actions     = ["*"]
             not_actions = null
-            conditions = [{
-              test     = "ArnLike"
-              variable = "aws:PrincipalArn"
-              values   = ["arn:${data.aws_partition.current.partition}:iam::*:root"]
-            }]
+            # The second condition leaves the management account's root sessions alone
+            # (sts:AssumeRoot), which is how the few root-only tasks are still done.
+            conditions = [
+              {
+                test     = "ArnLike"
+                variable = "aws:PrincipalArn"
+                values   = ["arn:${data.aws_partition.current.partition}:iam::*:root"]
+              },
+              {
+                test     = "Null"
+                variable = "aws:AssumedRoot"
+                values   = ["true"]
+              },
+            ]
           },
           {
             on          = p.type == "SERVICE_CONTROL_POLICY" && g.deny_iam_users_and_access_keys

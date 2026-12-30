@@ -20,7 +20,8 @@ variable "policies" {
 
     The guardrails of a service control policy:
     - deny_leaving_organization (true): no account leaves the organisation.
-    - deny_root_user (true): the root user of a member account can do nothing.
+    - deny_root_user (true): the root user of a member account can do nothing with its own
+      credentials. Root sessions from the management account (central root access) still work.
     - deny_iam_users_and_access_keys (true): no new IAM users and no new access keys.
     - allowed_regions ([], which is off): requests to any other Region are denied, except for
       region_exempt_actions. Unset, those are the global services in the README; a value replaces

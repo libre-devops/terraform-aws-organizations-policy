@@ -133,8 +133,8 @@ run "guardrails_of_a_service_control_policy" {
   }
 
   assert {
-    condition     = output.contents["scp-ldo-tst-guardrails"] == "{\"Statement\":[{\"Action\":[\"organizations:LeaveOrganization\"],\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyLeavingOrganization\"},{\"Action\":[\"*\"],\"Condition\":{\"ArnLike\":{\"aws:PrincipalArn\":[\"arn:aws:iam::*:root\"]}},\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyRootUser\"},{\"Action\":[\"iam:CreateUser\",\"iam:CreateAccessKey\"],\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyIamUsersAndAccessKeys\"}],\"Version\":\"2012-10-17\"}"
-    error_message = "guardrails = {} should deny leaving the organisation, the root user, and new IAM users and access keys, and nothing else."
+    condition     = output.contents["scp-ldo-tst-guardrails"] == "{\"Statement\":[{\"Action\":[\"organizations:LeaveOrganization\"],\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyLeavingOrganization\"},{\"Action\":[\"*\"],\"Condition\":{\"ArnLike\":{\"aws:PrincipalArn\":[\"arn:aws:iam::*:root\"]},\"Null\":{\"aws:AssumedRoot\":[\"true\"]}},\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyRootUser\"},{\"Action\":[\"iam:CreateUser\",\"iam:CreateAccessKey\"],\"Effect\":\"Deny\",\"Resource\":[\"*\"],\"Sid\":\"DenyIamUsersAndAccessKeys\"}],\"Version\":\"2012-10-17\"}"
+    error_message = "guardrails = {} should deny leaving the organisation, the root user but not a root session from the management account, and new IAM users and access keys, and nothing else."
   }
 }
 
