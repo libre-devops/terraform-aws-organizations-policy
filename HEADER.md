@@ -157,6 +157,9 @@ The module checks the size at plan. White space counts: `statements` writes none
 their own: see
 [quotas for AWS Organizations](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html).
 
+A name is used once for each type in the whole organisation. A second stack that makes a policy of
+the same name and type fails at apply with `DuplicatePolicyException`.
+
 Before version 6.73.0 of the aws provider, a plan can keep showing a change in `content` when AWS
 returns the parts of a statement in another order. Use 6.73.0 or later if you see it.
 

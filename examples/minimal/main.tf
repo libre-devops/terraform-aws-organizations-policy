@@ -16,7 +16,7 @@ module "policy" {
   source = "../../"
 
   policies = {
-    "scp-${var.short}-${terraform.workspace}-guardrails" = {
+    "scp-${var.short}-${terraform.workspace}-min" = {
       guardrails = {}
     }
   }
