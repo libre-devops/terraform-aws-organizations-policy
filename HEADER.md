@@ -1,0 +1,215 @@
+<!--
+  Keep the title and badges OUTSIDE the centered <div>: the Terraform Registry's markdown renderer
+  does not parse markdown inside an HTML block, so a # heading or [![badge]] in the div renders as
+  literal text on the registry. Only the logo (HTML) goes in the div.
+-->
+<div align="center">
+  <a href="https://libredevops.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://libredevops.org/assets/libre-devops-white.png">
+      <img alt="Libre DevOps" src="https://libredevops.org/assets/libre-devops-black.png" width="300">
+    </picture>
+  </a>
+</div>
+
+# Terraform AWS Organizations Policy
+
+AWS Organizations policies keyed by name, with their attachments: service control policies, resource
+control policies and the other types.
+
+[![CI](https://github.com/libre-devops/terraform-aws-organizations-policy/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-aws-organizations-policy/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/libre-devops/terraform-aws-organizations-policy?sort=semver&label=release)](https://github.com/libre-devops/terraform-aws-organizations-policy/releases/latest)
+[![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
+[![License](https://img.shields.io/github/license/libre-devops/terraform-aws-organizations-policy)](./LICENSE)
+
+---
+
+## Overview
+
+An AWS Organizations policy sets rules for the accounts of an organisation. A service control policy
+limits what the users and roles in the accounts may do. A resource control policy limits what anyone
+may do to the resources in them. Neither grants anything: access still comes from IAM. The other
+types, such as tag policies and backup policies, each have a language of their own.
+
+The key of the `policies` map is the policy's name, and each policy is built with these defaults:
+
+| Setting | Default | Why |
+|---------|---------|-----|
+| `type` | `SERVICE_CONTROL_POLICY` | The provider's default too. |
+| `effect` of a statement | `Deny` | A guardrail refuses. `Allow` grants nothing in a service control policy, and AWS does not take it in a resource control policy. |
+| `resources` of a statement | `["*"]` | The rule holds for every resource. |
+| `targets` | none | A policy does nothing until it is attached, so you say where. The module warns at plan when a policy has no target. |
+| `skip_destroy`, `attachment_skip_destroy` | unset | `terraform destroy` detaches the policy and deletes it. |
+
+The outputs are maps by policy name: `ids`, `arns`, `contents` (the JSON that was written), `tags`,
+and `policies` for the full resources. `attachments` is keyed by `<policy name>/<target label>`. An
+ARN holds the account id of the management account, so `ids` is the safer one to print.
+
+### Before you start
+
+Run the module from the organisation's management account, or from a member account that is a
+delegated administrator for Organizations. The policy type must be enabled on the organisation
+first: that is `enabled_policy_types` of
+[terraform-aws-organization](https://github.com/libre-devops/terraform-aws-organization), which
+turns on service control policies and resource control policies by default. Organizations is a
+global service, so the module has no `region` input.
+
+### Writing a policy
+
+`statements` builds a service control policy or a resource control policy. Each statement takes
+`actions` or `not_actions`, `resources` and `conditions`. `content` takes a whole policy as a JSON
+string, for any type and for what `statements` does not write, such as `NotResource`.
+
+The two types take different statements, and the module checks this at plan:
+
+| | Service control policy | Resource control policy |
+|---|---|---|
+| `effect` | `Deny` or `Allow` | `Deny` only |
+| `Allow` statements | `resources = ["*"]` only | not taken |
+| `actions` | any, `*` included | a service in each, such as `s3:*` |
+| `not_actions` | yes | no |
+| `Principal` | not taken | always `*`, which the module writes |
+
+See the syntax of
+[service control policies](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html)
+and of
+[resource control policies](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps_syntax.html).
+Resource control policies cover
+[some AWS services only](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html#rcp-supported-services).
+
+### Targets
+
+`targets` maps a label of your choice to the id of a root, an OU or an account. The policy applies
+to everything below its target. The label is what Terraform tracks, so the id may come from an OU
+made in the same apply.
+
+Service control policies never restrict the management account, and resource control policies do not
+cover its resources; the other types do reach it. Service-linked roles are outside both. The root
+user of a member account is not: a service control policy restricts it like any other user.
+
+Try a policy on an OU with one or two accounts in it before you attach it to the root: a wrong
+`Deny` at the root locks every member account out of what it names.
+
+### Limits
+
+| | Service control policy | Resource control policy |
+|---|---|---|
+| Size | 10,240 characters | 5,120 characters |
+| Attached to one root, OU or account | 10 | 5, of which AWS's own `RCPFullAWSAccess` is one |
+
+The module checks the size at plan. White space counts: `statements` writes none, and
+`jsonencode(jsondecode(file("policy.json")))` takes it out of a file. The other types have limits of
+their own: see
+[quotas for AWS Organizations](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html).
+
+Before version 6.73.0 of the aws provider, a plan can keep showing a change in `content` when AWS
+returns the parts of a statement in another order. Use 6.73.0 or later if you see it.
+
+### Deleting a policy
+
+AWS does not delete a policy that is attached, so `terraform destroy` detaches it first. While
+service control policies are enabled, every root, OU and account must keep at least one attached.
+AWS attaches `FullAWSAccess` for that, and the last one cannot be detached. If you took
+`FullAWSAccess` away, set `skip_destroy` and `attachment_skip_destroy` on the policy that replaced
+it: Terraform then forgets the policy and leaves it in force.
+
+### Cost
+
+AWS Organizations has no charge of its own, and neither do its policies. See the
+[AWS Organizations FAQs](https://aws.amazon.com/organizations/faqs/).
+
+## Azure equivalent
+
+| Azure | AWS | Notes |
+|-------|-----|-------|
+| Azure Policy (deny effect) assigned to a management group | Service control policy | Says what principals in member accounts may do at most. It grants nothing. |
+| None | Resource control policy | Limits what anyone may do to the resources of member accounts. |
+| Azure Policy (tag rules) | Tag policy | Pass the policy through `content`. |
+| Azure Policy assignment | Policy attachment | `targets`. |
+| Azure RBAC | AWS IAM | Not in this module. |
+
+Libre DevOps Azure module: [terraform-azurerm-policy](https://github.com/libre-devops/terraform-azurerm-policy).
+
+## Usage
+
+```hcl
+module "policy" {
+  source  = "libre-devops/organizations-policy/aws"
+  version = "~> 6.0"
+
+  tags = module.tags.tags
+
+  policies = {
+    "scp-ldo-prd-guardrails" = {
+      description = "Keeps accounts in the organisation."
+      statements  = [{ actions = ["organizations:LeaveOrganization"] }]
+      targets     = { workloads = module.ou.ids["workloads"] }
+    }
+  }
+}
+```
+
+A resource control policy, and a tag policy from a file:
+
+```hcl
+  policies = {
+    "rcp-ldo-prd-tls" = {
+      type = "RESOURCE_CONTROL_POLICY"
+
+      statements = [{
+        actions    = ["s3:*"]
+        conditions = [{ test = "BoolIfExists", variable = "aws:SecureTransport", values = ["false"] }]
+      }]
+
+      targets = { workloads = module.ou.ids["workloads"] }
+    }
+
+    "tag-ldo-prd-cost-centre" = {
+      type    = "TAG_POLICY"
+      content = jsonencode(jsondecode(file("${path.module}/cost-centre.json")))
+      targets = { workloads = module.ou.ids["workloads"] }
+    }
+  }
+```
+
+## Examples
+
+- [`examples/minimal`](./examples/minimal) - one service control policy, required inputs only.
+- [`examples/complete`](./examples/complete) - a service control policy from statements, one from a
+  whole policy, and a resource control policy, attached to an empty OU.
+
+## Developing
+
+Local work needs **PowerShell 7+** and **[`just`](https://github.com/casey/just)**, because the recipes
+wrap the [LibreDevOpsHelpers](https://www.powershellgallery.com/packages/LibreDevOpsHelpers)
+PowerShell module (the same engine the `libre-devops/terraform-aws` action runs in CI). Install
+just with `brew install just`, or `uv tool add rust-just` then `uv run just <recipe>`.
+
+Run `just` to list recipes: `just update-ldo-pwsh` (install or force-update LibreDevOpsHelpers from
+PSGallery), `just validate`, `just scan` (Trivy only), `just pwsh-analyze` (PSScriptAnalyzer only),
+`just schema-coverage` (every provider argument and block exposed; needs uv), `just plan`,
+`just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the plan/apply/destroy
+recipes mirror the action; `just e2e` applies an example then always destroys it, defaulting to
+`minimal`, so nothing is left running). Releasing is also `just`:
+`just increment-release [patch|minor|major]` bumps, tags, and publishes a GitHub release, and the
+Terraform Registry picks up the tag.
+
+## Security scan exceptions
+
+This module is scanned with [Trivy](https://github.com/aquasecurity/trivy); HIGH and CRITICAL
+findings fail the build. Any waiver is a deliberate, reviewed decision, never a way to quiet a
+finding that should be fixed. Waivers live in [`.trivyignore.yaml`](./.trivyignore.yaml) (the
+machine-applied source of truth, passed to Trivy with `--ignorefile`) and are mirrored in the table
+below so the reason is auditable.
+
+| Trivy ID | Resource | Finding | Justification |
+|----------|----------|---------|---------------|
+| _None_   |          |         |               |
+
+To add an exception: add an entry to `.trivyignore.yaml` (`id`, optional `paths` to scope it, and a
+`statement` recording why), then add a matching row here. Both the file and this table are reviewed
+in the pull request.
+
+## Reference
+
+The Requirements, Providers, Inputs, Outputs, and Resources below are generated by `terraform-docs`.
